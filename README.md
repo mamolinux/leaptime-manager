@@ -229,10 +229,33 @@ leaptime-manager apt schedule status
 leaptime-manager apt schedule disable
 ```
 
-Run `set` again to change the frequency or destination. Hourly, daily, and weekly
+Run `set` again to change the frequency or destination. Hourly, daily, weekly, and monthly
 schedules follow the system's local calendar. Each run writes a separate
 restore-compatible `*-packages.list` file. `status` shows the next run and the
 last export result, including the file path or the reason it failed.
+
+Choose **On boot** in the APT schedule dialog or run
+`leaptime-manager apt schedule set --frequency boot --destination "$HOME/backups"`.
+The timer targets one minute after boot. If enabled later, it can run immediately
+or at first login when the user manager starts. LeapTime uses the Linux boot ID
+to avoid duplicate boot exports in the same destination.
+
+To enable automatic retention, specify hourly, daily, weekly and monthly
+counts in order, optionally followed by a boot count. Add a fifth count
+with `--keep 0 5 3 2 2` to also keep the last two boot exports (tag `B`).
+For example, to keep five daily, three weekly and two monthly
+exports with hourly backups disabled, run
+
+```bash
+leaptime-manager apt schedule set --keep 0 5 3 2 --destination "$HOME/backups"
+```
+
+The APT screen groups scheduled files under `apt_backup`. The first successful
+export in each enabled calendar period gets its tag. A single `DWM` export
+counts toward all three limits. Repeat runs within covered periods skip the
+export. After a successful export, LeapTime removes files created under
+retention in the same destination once all their tags expire. Manual exports,
+single-frequency exports and older files marked `?` are excluded.
 
 The systemd user timer runs with the GUI closed. For unattended runs after
 logout and before login, the systemd user manager must stay running. Where

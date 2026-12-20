@@ -175,25 +175,18 @@ class AppBackup_backend():
 		# Do a backward compatibility check
 		module_logger.debug(_("Checking backward compatibility of app backups."))
 		self.app_db_list = self.db_manager.read_db()
-		self.temp_app_db_list = []
+		changed = False
 		for backup in self.app_db_list:
 			if (not "uuid" in backup) or (len(backup["uuid"]) != 8) :
 				module_logger.warning(_("Selected app backup was created using an older version. This backup will now be updated to work with the current version. But, there is a possibility that it might not work. Check the logs and report any issue."))
+				changed = True
 				backup["uuid"] = ''.join(random.choice(string.digits+string.ascii_letters) for _ in range(8))
 
 			# Add last_run field if missing for backward compatibility
 			if "last_run" not in backup:
+				changed = True
 				backup["last_run"] = backup.get("created", "")
 
-			app_backup_dict = {
-				"uuid" : backup["uuid"],
-				"name" : backup["name"],
-				"filename" : backup["filename"],
-				"created" : backup["created"],
-				"repeat" : backup["repeat"],
-				"location" : backup["location"],
-				"last_run" : backup["last_run"]
-			}
-
-			self.temp_app_db_list.append(app_backup_dict)
-			self.db_manager.write_db(self.temp_app_db_list)
+		if changed:
+			self.db_manager.write_db(self.app_db_list)
+		return self.app_db_list

@@ -129,7 +129,7 @@ def start_LTMCli():
 		schedule = AptSchedule()
 		try:
 			if args.schedule_action == "set":
-				schedule.configure(args.frequency, args.destination)
+				schedule.configure(args.frequency, args.destination, args.keep)
 			elif args.schedule_action == "disable":
 				schedule.disable()
 			elif args.schedule_action == "run":
