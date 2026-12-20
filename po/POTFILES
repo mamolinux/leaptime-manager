@@ -17,9 +17,12 @@ src/LeaptimeManager/__init__.py
 src/LeaptimeManager/logger.py
 src/LeaptimeManager/main.py
 src/LeaptimeManager/rsync_backend.py
+src/LeaptimeManager/schedule_editor.py
+src/LeaptimeManager/schedule_rules.py
 src/LeaptimeManager/scheduler.py
 src/LeaptimeManager/tarball_backend.py
 src/LeaptimeManager/ui/app_backup.ui
+src/LeaptimeManager/ui/schedule.ui
 src/LeaptimeManager/ui/logger.ui
 src/LeaptimeManager/ui/MainWindow.ui
 src/LeaptimeManager/ui/user_data.ui

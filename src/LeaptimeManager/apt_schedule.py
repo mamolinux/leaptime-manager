@@ -13,6 +13,8 @@ import sys
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
+from LeaptimeManager.schedule_rules import INTERVALS, calendar_events, latest_event
+
 
 FREQUENCIES = {
     "hourly": _("Hourly"),
@@ -33,6 +35,18 @@ EXPORT_NAME = re.compile(r"apt-([0-9]{8}T[0-9]{6}Z)-[0-9a-f]{8}-packages[.]list"
 
 
 def policy_text(settings):
+    if "rules" in settings:
+        rules = settings["rules"]
+        if "once" in rules:
+            return _("Once at %s") % rules["once"]
+        labels = []
+        for index, key in enumerate(INTERVALS):
+            if key in rules:
+                label = FREQUENCIES[key]
+                if "keep" in settings:
+                    label += f" × {settings['keep'][index]}"
+                labels.append(label)
+        return ", ".join(labels)
     if "keep" not in settings:
         return FREQUENCIES[settings["frequency"]]
     return " ".join(f"{tag}{count}" for tag, count in zip(TAGS, settings["keep"]))
@@ -159,9 +173,12 @@ class AptSchedule:
         except FileNotFoundError:
             last = None
         next_run = timer.get("NextElapseUSecRealtime") if timer.get("ActiveState") == "active" else None
+        completed = bool(settings and last and "once" in settings.get("rules", {})
+                         and last.get("once") == settings["saved"])
         return {
             "settings": settings,
-            "enabled": timer.get("UnitFileState") == "enabled",
+            "completed": completed,
+            "enabled": not completed and timer.get("UnitFileState") == "enabled",
             "next_run": next_run if next_run not in (None, "", "n/a") else None,
             "last": last,
         }
@@ -221,12 +238,19 @@ class AptSchedule:
         if expired:
             atomic_write(self.history, json.dumps([r for r in records if r["path"] not in expired]))
 
-    def configure(self, frequency, destination, keep=None):
+    def configure(self, frequency, destination, keep=None, *, name=None, rules=None, mode=None):
+        if rules is not None:
+            events = calendar_events(rules)
+            frequency = next(key for key in (*INTERVALS, "once") if key in rules)
+            if keep is not None and (len(keep) != 5 or any(
+                bool(count) != (key in rules) for key, count in zip(INTERVALS, keep)
+            )):
+                raise ValueError(_("Set a retention count for each selected interval."))
         if keep is not None:
             if len(keep) not in (4, 5) or any(n < 0 for n in keep) or not any(keep):
                 raise ValueError(_("Use four or five non-negative counts with at least one enabled period."))
             frequency = next(key for key, count in zip(FREQUENCIES, keep) if count)
-        if frequency not in FREQUENCIES:
+        if rules is None and frequency not in FREQUENCIES:
             raise ValueError(_("Unknown backup frequency."))
         destination = Path(destination).expanduser().resolve(strict=True)
         if not destination.is_dir() or not os.access(destination, os.W_OK | os.X_OK):
@@ -239,9 +263,14 @@ class AptSchedule:
         if keep is not None:
             config["keep"] = keep
         triggers = ""
-        if frequency != "boot":
+        if rules is not None:
+            config.update(rules=rules, mode=mode or "intervals", saved=datetime.now().timestamp())
+            triggers = "".join(f"OnCalendar={event}\n" for event in events)
+            if events:
+                triggers += "Persistent=true\nAccuracySec=1s\n"
+        elif frequency != "boot":
             triggers = f"OnCalendar={frequency}\nPersistent=true\n"
-        if frequency == "boot" or (keep and len(keep) == 5 and keep[4]):
+        if (rules and "boot" in rules) or frequency == "boot" or (keep and len(keep) == 5 and keep[4]):
             triggers += "OnBootSec=1min\n"
         timer_content = (
             "[Unit]\nDescription=Scheduled LeapTime Manager APT backup\n"
@@ -258,6 +287,10 @@ class AptSchedule:
         with self.locked():
             self.timer.parent.mkdir(parents=True, exist_ok=True)
             old = self.settings()
+            if name is None and old:
+                name = old.get("name")
+            if name:
+                config["name"] = name
             config["created"] = old.get("created") if old else datetime.now(timezone.utc).timestamp()
             timer_content = SETTINGS_PREFIX + json.dumps(config) + "\n" + timer_content
             if old:
@@ -306,7 +339,36 @@ class AptSchedule:
             records = self.records()
             record = dict(profile=PROFILE_ID, time=now.timestamp(), path=str(path), tags=settings["frequency"][0].upper())
             keep = settings.get("keep")
-            if keep or settings["frequency"] == "boot":
+            if "rules" in settings:
+                rules = settings["rules"]
+                local = now.astimezone().replace(tzinfo=None)
+                if "once" in rules:
+                    if latest_event("once", rules["once"], local) > local:
+                        return None
+                    if self.status()["completed"] or any(r.get("once") == settings["saved"] for r in records):
+                        return None
+                    record.update(tags="1", once=settings["saved"])
+                else:
+                    # A timer may wake for several periods at once. Never tag
+                    # an interval before its chosen time, even on a boot run.
+                    current = []
+                    due = []
+                    for key in INTERVALS:
+                        if key not in rules:
+                            current.append(None)
+                            due.append(False)
+                        elif key == "boot":
+                            current.append(boot_id())
+                            due.append(True)
+                        else:
+                            event = latest_event(key, rules[key], local)
+                            current.append(event.isoformat())
+                            due.append(event.timestamp() >= settings["saved"])
+                    tags = due_tags(records, destination, current, due)
+                    if not tags:
+                        return None
+                    record.update(tags=tags, periods=current, managed=bool(keep))
+            elif keep or settings["frequency"] == "boot":
                 counts = keep or [0, 0, 0, 0, 1]
                 current = periods(now)
                 if len(counts) == 5 and counts[4]:
@@ -333,7 +395,10 @@ class AptSchedule:
             except (ImportError, OSError, EOFError, ValueError) as error:
                 atomic_write(self.result, json.dumps({"time": timestamp, "error": str(error)}))
                 raise
-            atomic_write(self.result, json.dumps({"time": timestamp, "path": str(path)}))
+            result = {"time": timestamp, "path": str(path)}
+            if "once" in record:
+                result["once"] = record["once"]
+            atomic_write(self.result, json.dumps(result))
             if "keep" in settings:
                 self.prune(records + [record], settings)
             return path
@@ -343,6 +408,8 @@ def describe_status(status):
     """Return localized lines shared by the terminal and GTK frontends."""
     settings = status["settings"]
     state = _("Enabled") if status["enabled"] else _("Disabled")
+    if status.get("completed"):
+        state = _("Completed")
     yield _("Schedule: %s") % state
     if settings:
         if "keep" in settings:
@@ -355,7 +422,7 @@ def describe_status(status):
         keep = settings.get("keep", [])
         if settings["frequency"] == "boot":
             next_run = _("On boot")
-        elif len(keep) == 5 and keep[4] and next_run:
+        elif next_run and ("boot" in settings.get("rules", {}) or (len(keep) == 5 and keep[4])):
             next_run = _("%s or on boot") % next_run
     yield _("Next run: %s") % (next_run or _("None scheduled"))
     last = status["last"]

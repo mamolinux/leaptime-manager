@@ -220,8 +220,25 @@ Run `sudo leaptime-manager apt restore packages.list` to review and confirm the
 install. Add `--yes` for unattended execution.
 ### Schedule APT package exports
 
-Open **Schedule APT Backups** from the APT Packages screen, or set up recurring
-exports into an existing directory from your regular user account.
+On **APT Packages**, choose **Add** and continue to the destination page.
+Leave **Schedule backups** off for a manual export. Turn it on to choose
+one of two scheduling modes. All times use the local clock.
+
+- **Specific time** runs once on a future date or repeats daily, weekly
+  or monthly at the selected time. Enter a one-time date as `YYYY-MM-DD`.
+- **At intervals** combines hourly, daily, weekly, monthly and boot events.
+  Set separate times for daily, weekly and monthly runs. Months without
+  the selected day are skipped. Coincident events share one export.
+
+Turn on **Enable automatic retention** to set a **Keep** count for each
+selected interval. Leave it off to keep new exports indefinitely.
+Choose **Apply** to save the shared schedule. Select its row and choose
+**Edit** to change it. Expand **Schedule status** to refresh or disable it.
+
+Use Ctrl or Shift to select multiple backups. **Browse** opens each folder
+once. **Remove** asks for confirmation before deleting the listed files.
+
+To schedule exports from the command line, use your regular user account.
 
 ```sh
 leaptime-manager apt schedule set --frequency daily --destination "$HOME/backups"
@@ -234,7 +251,7 @@ schedules follow the system's local calendar. Each run writes a separate
 restore-compatible `*-packages.list` file. `status` shows the next run and the
 last export result, including the file path or the reason it failed.
 
-Choose **On boot** in the APT schedule dialog or run
+Choose **On boot** under **At intervals** or run
 `leaptime-manager apt schedule set --frequency boot --destination "$HOME/backups"`.
 The timer targets one minute after boot. If enabled later, it can run immediately
 or at first login when the user manager starts. LeapTime uses the Linux boot ID
