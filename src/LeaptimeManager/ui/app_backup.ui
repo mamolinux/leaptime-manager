@@ -62,18 +62,23 @@ Author: Himadri Sekhar Basu <hsb10@iitbbs.ac.in>
           </packing>
         </child>
         <child>
-          <object class="GtkTreeView" id="treeview_all_appbackup_list">
+          <object class="GtkScrolledWindow">
             <property name="visible">True</property>
-            <property name="can-focus">True</property>
             <property name="vexpand">True</property>
-            <property name="reorderable">True</property>
-            <property name="enable-grid-lines">horizontal</property>
-            <child internal-child="selection">
-              <object class="GtkTreeSelection"/>
+            <child>
+              <object class="GtkTreeView" id="treeview_all_appbackup_list">
+                <property name="visible">True</property>
+                <property name="can-focus">True</property>
+                <property name="vexpand">True</property>
+                <property name="enable-grid-lines">horizontal</property>
+                <child internal-child="selection">
+                  <object class="GtkTreeSelection"/>
+                </child>
+              </object>
             </child>
           </object>
           <packing>
-            <property name="expand">False</property>
+            <property name="expand">True</property>
             <property name="fill">True</property>
             <property name="position">1</property>
           </packing>

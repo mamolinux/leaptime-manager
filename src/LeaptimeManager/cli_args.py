@@ -79,7 +79,10 @@ def command_line_args():
 	actions = schedule.add_subparsers(dest="schedule_action", metavar="{set,status,disable,run}")
 	actions.required = True
 	configure = actions.add_parser("set", help=_("Create or change the backup schedule"))
-	configure.add_argument("--frequency", required=True, choices=FREQUENCIES)
+	policy = configure.add_mutually_exclusive_group(required=True)
+	policy.add_argument("--frequency", choices=FREQUENCIES)
+	policy.add_argument("--keep", type=int, nargs="+", metavar="COUNT",
+	                    help=_("Retention counts in order: hourly daily weekly monthly [boot]. Zero disables a period."))
 	configure.add_argument("--destination", required=True, metavar="DIRECTORY")
 	actions.add_parser("status", help=_("Show the current schedule and last result"))
 	actions.add_parser("disable", help=_("Disable recurring exports"))
