@@ -44,7 +44,8 @@ from aptdaemon.gtk3widgets import (AptConfirmDialog, AptErrorDialog,
 from LeaptimeManager.cli_args import APP, LOCALE_DIR
 from LeaptimeManager.database_rw import appbackup_db
 from LeaptimeManager.appBackup_backend import AppBackup_backend
-from LeaptimeManager.apt_schedule import AptSchedule, FREQUENCIES, PROFILE_ID, describe_status, policy_text
+from LeaptimeManager.schedule_editor import ScheduleEditor
+from LeaptimeManager.apt_schedule import AptSchedule, PROFILE_ID, describe_status, policy_text
 from LeaptimeManager.dialogs import show_message, delete_confirm
 
 # i18n
@@ -68,8 +69,11 @@ class AppBackup():
 		self.stack = stack
 		self.db_manager = appbackup_db()
 		self.backup_manager = AppBackup_backend()
-		self.builder.get_object("apt_schedule_button").connect("clicked", self.show_apt_schedule)
-		
+		self.add_button = builder.get_object("add_button")
+		self.restore_button = builder.get_object("restore_button")
+		self.destination = builder.get_object("filechooserbutton_package_dest")
+		self.editing_schedule = False
+
 		# Acivate action buttons
 		self.edit_button = edit_button
 		self.browse_button = browse_button
@@ -91,6 +95,7 @@ class AppBackup():
 		self.allbackup_tree.connect("map", self.start_refresh)
 		self.allbackup_tree.connect("unmap", self.stop_refresh)
 		self.allbackup_tree.set_model(self.model)
+		self.allbackup_tree.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
 		self.allbackup_tree.get_selection().connect("changed", self.on_appbackup_selected)
 		
 		# backup packages list treeview
@@ -124,106 +129,75 @@ class AppBackup():
 		self.treeview_restore_list.append_column(c1)
 		c2 = Gtk.TreeViewColumn("", Gtk.CellRendererText(), markup=1)
 		self.treeview_restore_list.append_column(c2)
-		
-		self.selected_appbackup = None
-	
-	def show_apt_schedule(self, _button):
-		schedule = self.schedule
-		dialog = Gtk.Dialog(title=_("Schedule APT Backups"), transient_for=self.window, modal=True)
-		dialog.set_default_size(480, -1)
-		dialog.add_button(_("Refresh"), Gtk.ResponseType.HELP)
-		disable = dialog.add_button(_("Disable Schedule"), Gtk.ResponseType.REJECT)
-		save = dialog.add_button(_("Save Schedule"), Gtk.ResponseType.APPLY)
-		dialog.add_button(_("Close"), Gtk.ResponseType.CLOSE)
-		dialog.set_default_response(Gtk.ResponseType.CLOSE)
 
-		grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=12)
-		dialog.get_content_area().pack_start(grid, True, True, 0)
-		frequency = Gtk.ComboBoxText()
-		for key, label in FREQUENCIES.items():
-			frequency.append(key, label)
-		frequency.set_active_id("daily")
-		frequency_label = Gtk.Label.new_with_mnemonic(_("_Frequency"))
-		frequency_label.set_mnemonic_widget(frequency)
-		frequency_label.set_xalign(0)
-		grid.attach(frequency_label, 0, 0, 1, 1)
-		grid.attach(frequency, 1, 0, 1, 1)
+		self.name_entry = builder.get_object("appbackup_name")
+		self.editor = ScheduleEditor()
+		builder.get_object("schedule_slot").add(self.editor.widget)
+		self.schedule_toggle = self.editor.enabled
+		self.status_label = self.editor.get("status")
+		self.disable = self.editor.get("disable")
+		self.schedule_toggle.connect("notify::active", self.update_schedule_mode)
+		self.editor.get("refresh").connect("clicked", self.refresh_status)
+		self.disable.connect("clicked", self.disable_schedule)
 
-		destination = Gtk.FileChooserButton(
-			title=_("Choose a backup directory"), action=Gtk.FileChooserAction.SELECT_FOLDER,
-			hexpand=True,
-		)
-		destination_label = Gtk.Label.new_with_mnemonic(_("_Destination"))
-		destination_label.set_mnemonic_widget(destination)
-		destination_label.set_xalign(0)
-		grid.attach(destination_label, 0, 1, 1, 1)
-		grid.attach(destination, 1, 1, 1, 1)
-		status_label = Gtk.Label(xalign=0, wrap=True, selectable=True, max_width_chars=62)
-		grid.attach(status_label, 0, 2, 2, 1)
-
-		save.set_sensitive(False)
-		destination.connect("selection-changed", lambda chooser: save.set_sensitive(bool(chooser.get_filename())))
-		retention = Gtk.CheckButton.new_with_mnemonic(_("Enable automatic _retention"))
-		grid.attach(retention, 0, 3, 2, 1)
-		counts = []
-		for index, label in enumerate(FREQUENCIES.values(), 4):
-			spin = Gtk.SpinButton.new_with_range(0, 99999, 1)
-			grid.attach(Gtk.Label(label=label, xalign=0), 0, index, 1, 1)
-			grid.attach(spin, 1, index, 1, 1)
-			counts.append(spin)
-		grid.attach(Gtk.Label(label=_("Zero disables a period. Older scheduled exports made with retention enabled will be deleted automatically."),
-		                      wrap=True, max_width_chars=48), 0, 4 + len(counts), 2, 1)
-
-		def update_mode(toggle):
-			frequency.set_sensitive(not toggle.get_active())
-			for spin in counts:
-				spin.set_sensitive(toggle.get_active())
-
-		retention.connect("toggled", update_mode)
-		update_mode(retention)
-		dialog.show_all()
+	def refresh_status(self, widget=None):
 		try:
-			settings = schedule.settings()
-			if settings:
-				frequency.set_active_id(settings["frequency"])
-				destination.set_filename(settings["destination"])
-				if "keep" in settings:
-					retention.set_active(True)
-					for spin, count in zip(counts, settings["keep"]):
-						spin.set_value(count)
-			while True:
-				try:
-					status = schedule.status()
-					status_label.set_text("\n".join(describe_status(status)))
-					disable.set_sensitive(status["enabled"] or bool(status["next_run"]))
-				except (OSError, ValueError, RuntimeError) as error:
-					status_label.set_text(_("Could not load the APT backup schedule: %s") % error)
-					disable.set_sensitive(False)
-				response = dialog.run()
-				try:
-					if response == Gtk.ResponseType.APPLY:
-						keep = [spin.get_value_as_int() for spin in counts] if retention.get_active() else None
-						schedule.configure(frequency.get_active_id(), destination.get_filename(), keep)
-						self.refresh_tree(force=True)
-					elif response == Gtk.ResponseType.REJECT:
-						schedule.disable()
-					elif response != Gtk.ResponseType.HELP:
-						break
-				except (OSError, ValueError, RuntimeError) as error:
-					show_message(dialog, _("APT backup schedule failed: %s") % error, Gtk.MessageType.ERROR)
+			status = self.schedule.status()
+			self.status_label.set_text("\n".join(describe_status(status)))
+			self.disable.set_sensitive(status["enabled"] or bool(status["next_run"]))
+		except (OSError, ValueError, RuntimeError) as error:
+			self.status_label.set_text(_("Could not load the APT backup schedule: %s") % error)
+			self.disable.set_sensitive(False)
+
+	def disable_schedule(self, widget):
+		try:
+			self.schedule.disable()
+			self.refresh_status()
+		except (OSError, ValueError, RuntimeError) as error:
+			show_message(self.window, _("APT backup schedule failed: %s") % error, Gtk.MessageType.ERROR)
+
+	def update_schedule_mode(self, toggle, param=None):
+		active = toggle.get_active()
+		self.button_forward.set_visible(not active)
+		self.button_apply.set_visible(active)
+		self.button_apply.set_sensitive(True)
+		if active:
+			self.refresh_status()
+
+	def show_destination(self, editing=False):
+		self.editing_schedule = editing
+		self.stack.set_visible_child_name("appbackup_page2")
+		self.button_back.set_sensitive(True)
+		self.button_back.show()
+		self.button_forward.set_sensitive(True)
+		self.schedule_toggle.set_sensitive(not editing)
+		try:
+			settings = (self.schedule.settings() or {}) if editing else {}
 		except (OSError, ValueError) as error:
-			show_message(dialog, _("Could not load the APT backup schedule: %s") % error, Gtk.MessageType.ERROR)
-		finally:
-			dialog.destroy()
+			show_message(self.window, _("Could not load the APT backup schedule: %s") % error, Gtk.MessageType.ERROR)
+			settings = {}
+		self.name_entry.set_text(settings.get("name", ""))
+		self.editor.load(settings)
+		if editing:
+			self.destination.unselect_all()
+			if settings:
+				self.destination.set_filename(settings["destination"])
+		if self.schedule_toggle.get_active() == editing:
+			self.update_schedule_mode(self.schedule_toggle)
+		else:
+			self.schedule_toggle.set_active(editing)
 
 	def back_callback(self, widget):
+		if not self.stack.get_visible():
+			return
 		# Back button
 		page = self.stack.get_visible_child_name()
 		module_logger.debug("Previous page: %s", page)
-		if page == "appbackup_page1" or page == "apprestore_page1":
+		if page in ("appbackup_page1", "apprestore_page1") or (page == "appbackup_page2" and self.editing_schedule):
 			# Show App backup main page
 			self.load_mainpage()
 		elif page == "appbackup_page2":
+			self.button_apply.hide()
 			# show manually installed packages list page
 			self.stack.set_visible_child_name("appbackup_page1")
 			self.show_apps_list()
@@ -246,22 +220,29 @@ class AppBackup():
 		module_logger.debug("Showing appbackup page: %s on back button", curr_page)
 	
 	def forward_callback(self, widget):
+		if not self.stack.get_visible():
+			return
 		# Go forward
 		page = self.stack.get_visible_child_name()
 		module_logger.debug("Previous page: %s", page)
 		self.button_back.set_sensitive(True)
 		if page == "appbackup_page1":
-			self.stack.set_visible_child_name("appbackup_page2")
-			self.button_forward.set_sensitive(True)
-			self.button_back.show()
-			self.button_forward.show()
+			self.show_destination()
 		elif page == "appbackup_page2":
-			self.backup_name = self.builder.get_object("appbackup_name").get_text()
-			self.backup_dest = self.builder.get_object("filechooserbutton_package_dest").get_filename()
-			self.backup_pkg_save_to_file()
-			self.stack.set_visible_child_name("appbackup_main")
-			self.button_back.hide()
-			self.button_forward.hide()
+			self.backup_dest = self.destination.get_filename()
+			if not self.backup_dest:
+				show_message(self.window, _("No backup destination is selected."))
+				return
+			if self.schedule_toggle.get_active():
+				try:
+					self.schedule.configure(destination=self.backup_dest, name=self.name_entry.get_text().strip(),
+					                        **self.editor.values())
+				except (OSError, ValueError, RuntimeError) as error:
+					show_message(self.window, _("APT backup schedule failed: %s") % error, Gtk.MessageType.ERROR)
+					return
+			else:
+				name = self.name_entry.get_text()
+				self.backup_manager.pkg_backup_save_to_file(name, self.backup_dest, self.cache)
 			self.load_mainpage()
 		elif page == "apprestore_page1":
 			self.stack.set_visible_child_name("apprestore_page2")
@@ -319,16 +300,6 @@ class AppBackup():
 					row[0] = selection
 			else:
 				row[0] = selection
-	
-	def backup_pkg_save_to_file(self):
-		if self.backup_dest is not None:
-			self.backup_manager.pkg_backup_save_to_file(self.backup_name, self.backup_dest, self.cache)
-		else:
-			show_message(self.window, _("No backup destination is selected."))
-			self.stack.set_visible_child_name("appbackup_page2")
-			self.button_forward.set_sensitive(True)
-			self.button_back.show()
-			self.button_forward.show()
 	
 	def show_apps_list(self):
 		# Update apt cache
@@ -461,6 +432,7 @@ class AppBackup():
 		self.button_back.set_sensitive(False)
 		self.button_back.hide()
 		self.button_forward.hide()
+		self.button_apply.hide()
 		self.refresh_tree(force=True)
 
 	def start_refresh(self, tree):
@@ -490,7 +462,7 @@ class AppBackup():
 			settings, records = None, []
 
 		tree = self.allbackup_tree
-		selected = self.selected_appbackup
+		selected = [row[COL_ID] for row in self.selected_rows()]
 		expanded = self.history_expanded()
 		self.model.clear()
 		self.on_appbackup_selected(tree.get_selection())
@@ -499,7 +471,7 @@ class AppBackup():
 			created = (settings or {}).get("created")
 			date = datetime.fromtimestamp(created).strftime("%Y-%m-%d %H:%M") if created else "—"
 			location = settings["destination"] if settings else ""
-			parent = self.model.append(None, [PROFILE_ID, PROFILE_ID, date,
+			parent = self.model.append(None, [PROFILE_ID, (settings or {}).get("name") or PROFILE_ID, date,
 			                                policy_text(settings) if settings else "—", location, "profile", ""])
 			rows[PROFILE_ID] = parent
 			for record in records:
@@ -512,9 +484,10 @@ class AppBackup():
 		for backup in self.app_db_list:
 			path = os.path.join(backup["location"], backup["filename"])
 			rows[backup["uuid"]] = self.model.append(None, [backup["uuid"], backup["name"], backup["created"],
-			                                               backup.get("repeat", ""), backup["location"], "manual", path])
-		if selected in rows:
-			tree.get_selection().select_iter(rows[selected])
+			                                               _("Manual"), backup["location"], "manual", path])
+		for identifier in selected:
+			if identifier in rows:
+				tree.get_selection().select_iter(rows[identifier])
 		return True
 
 	def history_expanded(self):
@@ -523,13 +496,17 @@ class AppBackup():
 				return self.allbackup_tree.row_expanded(row.path)
 		return True
 
+	def selected_rows(self):
+		model, paths = self.allbackup_tree.get_selection().get_selected_rows()
+		return [tuple(model[path]) for path in paths]
+
 	def on_appbackup_selected(self, selection):
-		model, current = selection.get_selected()
-		row = model[current] if current is not None else None
-		self.selected_appbackup = row[COL_ID] if row is not None else None
-		self.edit_button.set_sensitive(row is not None and row[COL_KIND] == "profile")
-		self.browse_button.set_sensitive(row is not None and bool(row[COL_LOCATION]))
-		self.remove_button.set_sensitive(row is not None and bool(row[COL_PATH]))
+		rows = self.selected_rows()
+		self.add_button.set_sensitive(len(rows) <= 1)
+		self.restore_button.set_sensitive(len(rows) <= 1)
+		self.edit_button.set_sensitive(len(rows) == 1 and rows[0][COL_KIND] == "profile")
+		self.browse_button.set_sensitive(any(row[COL_LOCATION] for row in rows))
+		self.remove_button.set_sensitive(any(row[COL_PATH] for row in rows))
 
 	def reload_nav_btns(self, button_back, button_forward, button_apply, app_backup=False):
 		module_logger.debug(_("Reloading navigation buttons for app backup."))
@@ -538,7 +515,8 @@ class AppBackup():
 		self.button_forward = button_forward
 		self.button_apply = button_apply
 		
-		if app_backup:
+		if app_backup and not getattr(self, "nav_connected", False):
+			self.nav_connected = True
 			self.button_back.connect("clicked", self.back_callback)
 			self.button_forward.connect("clicked", self.forward_callback)
 			self.button_apply.connect("clicked", self.forward_callback)
@@ -556,10 +534,10 @@ class AppBackup():
 		self.stack.set_visible_child_name("apprestore_page1")
 		self.button_back.set_sensitive(True)
 		self.button_forward.set_sensitive(False)
-		model, current = self.allbackup_tree.get_selection().get_selected()
+		rows = self.selected_rows()
 		self.restore_filechooser.unselect_all()
-		if current is not None and model[current][COL_PATH]:
-			path = model[current][COL_PATH]
+		if len(rows) == 1 and rows[0][COL_PATH]:
+			path = rows[0][COL_PATH]
 			if self.restore_filechooser.set_filename(path):
 				self.restore_pkg_validate_file(self.restore_filechooser)
 		self.button_back.show()
@@ -567,28 +545,29 @@ class AppBackup():
 		self.button_apply.hide()
 
 	def on_edit_appbackup(self, widget):
-		if self.selected_appbackup == PROFILE_ID:
-			self.show_apt_schedule(widget)
+		self.show_destination(editing=True)
 
 	def on_browse_appbackup(self, widget):
-		model, current = self.allbackup_tree.get_selection().get_selected()
-		if current is not None and model[current][COL_LOCATION]:
-			subprocess.Popen(["xdg-open", model[current][COL_LOCATION]])
+		for location in dict.fromkeys(row[COL_LOCATION] for row in self.selected_rows()):
+			if location:
+				subprocess.Popen(["xdg-open", location])
 
 	def on_remove_appbackup(self, widget):
-		model, current = self.allbackup_tree.get_selection().get_selected()
-		if current is None or not model[current][COL_PATH]:
+		files = [row for row in self.selected_rows() if row[COL_PATH]]
+		paths = "\n".join(row[COL_PATH] for row in files)
+		if not files or not delete_confirm(self.window, _("app backup"), paths):
 			return
-		row = model[current]
-		path, kind, identifier = row[COL_PATH], row[COL_KIND], row[COL_ID]
-		if not delete_confirm(self.window, _("app backup"), path):
-			return
-		try:
-			if kind == "scheduled":
-				self.schedule.remove(path)
-			else:
-				os.remove(path)
-				self.db_manager.write_db([item for item in self.db_manager.read_db() if item["uuid"] != identifier])
-		except (OSError, ValueError) as error:
-			show_message(self.window, _("Could not remove backup: %s") % error, Gtk.MessageType.ERROR)
+		errors = []
+		for row in files:
+			path = row[COL_PATH]
+			try:
+				if row[COL_KIND] == "scheduled":
+					self.schedule.remove(path)
+				else:
+					os.remove(path)
+					self.db_manager.write_db([item for item in self.db_manager.read_db() if item["uuid"] != row[COL_ID]])
+			except (OSError, ValueError) as error:
+				errors.append(f"{path}: {error}")
+		if errors:
+			show_message(self.window, _("Could not remove backup: %s") % "\n".join(errors), Gtk.MessageType.ERROR)
 		self.load_mainpage()
